@@ -6,9 +6,10 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from .core import Scheduler
+from .core import Scheduler, POLICIES
 from .demo import prepare_demo
 from .runner import Runner
+from .experiments import History, fingerprint
 
 BG = '#101824'
 PANEL = '#192535'
@@ -31,6 +32,15 @@ class App:
         self.demo_loading = False
         self.demo_active = None
         self.comparisons = {}
+        self.experiment_queue = []
+        self.experiment_paths = None
+        self.experiment_config = None
+        self.history_error = ''
+        try:
+            self.history = History(self.data_root / 'experiments.json')
+        except (ValueError, OSError) as error:
+            self.history = None
+            self.history_error = str(error)
         self.closed = False
         self.after_id = None
         self.status = tk.StringVar(value='Queue a photo batch or run the built-in experiment.')
@@ -42,7 +52,7 @@ class App:
         root = self.root
         root.title('WorkBench OS — CSE323')
         root.geometry('1180x820')
-        root.minsize(900, 680)
+        root.minsize(1000, 800)
         root.configure(bg=BG)
         style = ttk.Style(root)
         style.theme_use('clam')
@@ -64,13 +74,13 @@ class App:
         shell = ttk.Frame(root, padding=18)
         shell.pack(fill='both', expand=True)
         ttk.Label(shell, text='WorkBench OS', style='Title.TLabel').pack(anchor='w')
-        ttk.Label(shell, text='REAL JOBS  /  VISIBLE SCHEDULING  /  MEASURED RESULTS', style='Muted.TLabel').pack(anchor='w', pady=(3, 14))
+        ttk.Label(shell, text='CONCURRENT JOBS  /  FAIR SCHEDULING  /  MEASURED RESULTS', style='Muted.TLabel').pack(anchor='w', pady=(3, 14))
         notebook = ttk.Notebook(shell)
         notebook.pack(fill='both', expand=True)
         workspace = ttk.Frame(notebook, padding=12)
         compare = ttk.Frame(notebook, padding=12)
         notebook.add(workspace, text='Queue & live timeline')
-        notebook.add(compare, text='Scheduling experiment')
+        notebook.add(compare, text='Experiments & results')
         self._build_queue(workspace)
         self._build_compare(compare)
         ttk.Label(shell, textvariable=self.status, wraplength=1040, style='Muted.TLabel').pack(fill='x', pady=(10, 0))
@@ -93,23 +103,39 @@ class App:
         ttk.Label(controls, text='Priority (higher first)').pack(side='left')
         ttk.Spinbox(controls, from_=-100, to=100, width=5, textvariable=self.priority).pack(side='left', padx=7)
         ttk.Button(controls, text='Add batch', command=self._add).pack(side='left', padx=(0, 15))
+        limits = ttk.Frame(parent)
+        limits.pack(fill='x', pady=(0, 8))
+        self.workers = tk.StringVar(value='1')
+        self.capacity = tk.StringVar(value='12')
+        self.aging = tk.StringVar(value='5')
+        self.config_widgets = []
+        for label, variable, values in [('Workers', self.workers, ['1', '2', '4']), ('Waiting capacity', self.capacity, ['6', '12', '24']), ('Aging interval (s)', self.aging, ['0.25', '1', '5', '10'])]:
+            ttk.Label(limits, text=label).pack(side='left', padx=(0, 5))
+            picker = ttk.Combobox(limits, textvariable=variable, values=values, width=7, state='readonly' if variable is self.workers else 'normal')
+            picker.pack(side='left', padx=(0, 14))
+            self.config_widgets.append(picker)
+        self.apply_button = ttk.Button(limits, text='Apply limits', command=self._configure)
+        self.apply_button.pack(side='left')
         controls = ttk.Frame(parent)
-        controls.pack(fill='x', pady=(0, 10))
+        controls.pack(fill='x', pady=(0, 8))
         ttk.Label(controls, text='Dispatch policy').pack(side='left', padx=(0, 8))
         self.policy = tk.StringVar(value='FCFS')
-        self.policy_picker = ttk.Combobox(controls, textvariable=self.policy, values=['FCFS', 'Priority'], state='readonly', width=10)
+        self.policy_picker = ttk.Combobox(controls, textvariable=self.policy, values=list(POLICIES), state='readonly', width=17)
         self.policy_picker.pack(side='left', padx=5)
         self.policy_picker.bind('<<ComboboxSelected>>', self._policy_changed)
         ttk.Button(controls, text='Start queue', command=self._start).pack(side='left', padx=4)
         ttk.Button(controls, text='Pause dispatch', command=self._pause).pack(side='left', padx=4)
         ttk.Button(controls, text='Retry selected', command=self._retry).pack(side='left', padx=4)
+        ttk.Button(controls, text='Cancel selected', command=self._cancel).pack(side='left', padx=4)
+        self.worker_label = ttk.Label(parent, text='', style='Muted.TLabel', wraplength=1050)
+        self.worker_label.pack(anchor='w', pady=(0, 6))
         self.next_label = ttk.Label(parent, text='Queue is empty', style='Muted.TLabel')
         self.next_label.pack(anchor='w', pady=(0, 6))
         frame = ttk.Frame(parent)
         frame.pack(fill='both', expand=True)
-        columns = ('job', 'priority', 'state', 'pid', 'progress', 'wait', 'turnaround')
-        self.tree = ttk.Treeview(frame, columns=columns, show='headings', height=6, selectmode='browse')
-        for column, label, width in zip(columns, ['Job', 'Priority', 'State', 'PID', 'Images', 'Wait (s)', 'Turnaround (s)'], [250, 70, 110, 80, 90, 90, 120]):
+        columns = ('job', 'priority', 'effective', 'slot', 'state', 'pid', 'progress', 'wait', 'turnaround')
+        self.tree = ttk.Treeview(frame, columns=columns, show='headings', height=5, selectmode='browse')
+        for column, label, width in zip(columns, ['Job', 'Base', 'Effective', 'Worker', 'State', 'PID', 'Images', 'Wait (s)', 'Turnaround (s)'], [210, 55, 75, 60, 95, 75, 75, 75, 110]):
             self.tree.heading(column, text=label)
             self.tree.column(column, width=width, minwidth=50, stretch=column == 'job')
         scroll = ttk.Scrollbar(frame, orient='vertical', command=self.tree.yview)
@@ -135,20 +161,58 @@ class App:
         self.canvas.bind('<Configure>', lambda event: self._timeline())
 
     def _build_compare(self, parent):
-        ttk.Label(parent, text='The urgent-job experiment', style='Title.TLabel').pack(anchor='w', pady=(0, 10))
-        ttk.Label(parent, text='Five normal batches share one worker. An urgent one-image batch arrives after the first starts.\nRun both policies on the same generated photos and compare the measured results.', wraplength=950).pack(anchor='w')
-        row = ttk.Frame(parent)
-        row.pack(anchor='w', pady=14)
+        ttk.Label(parent, text='Measure concurrency and fairness', style='Title.TLabel').pack(anchor='w', pady=(0, 8))
+        ttk.Label(parent, text='Real image batches · repeated runs · results grouped by matching workload and configuration', wraplength=1000).pack(anchor='w')
+        controls = ttk.Frame(parent)
+        controls.pack(fill='x', pady=12)
+        self.scenario = tk.StringVar(value='Urgent arrival')
+        self.scenario_picker = ttk.Combobox(controls, textvariable=self.scenario, values=['Urgent arrival', 'Concurrency', 'Fairness stream'], state='readonly', width=18)
+        self.scenario_picker.pack(side='left', padx=(0, 10))
+        ttk.Label(controls, text='Repeats').pack(side='left')
+        self.repeats = tk.StringVar(value='3')
+        self.repeat_picker = ttk.Spinbox(controls, textvariable=self.repeats, from_=1, to=10, width=4)
+        self.repeat_picker.pack(side='left', padx=6)
         self.demo_buttons = []
-        for policy in ('FCFS', 'Priority'):
-            button = ttk.Button(row, text=f'Run {policy} experiment', command=lambda p=policy: self._demo(p))
-            button.pack(side='left', padx=(0, 10))
+        for text, command in [('Run selected policy', lambda: self._demo(self.policy.get())), ('Compare all policies', lambda: self._demo(None))]:
+            button = ttk.Button(controls, text=text, command=command)
+            button.pack(side='left', padx=4)
             self.demo_buttons.append(button)
-        self.experiment_status = ttk.Label(parent, text='Each normal batch resizes 32 real images. Results vary with machine load.', style='Muted.TLabel', wraplength=1000)
-        self.experiment_status.pack(anchor='w', pady=(0, 12))
-        self.compare_frame = ttk.Frame(parent)
-        self.compare_frame.pack(fill='both', expand=True)
+        ttk.Button(controls, text='Stop experiment', command=self._stop_experiment).pack(side='left', padx=4)
+        ttk.Label(parent, text='Urgent arrival: five normal batches plus one urgent job. Concurrency: six equal batches.\nFairness stream: one worker, an older normal job, and ten urgent batches replenished as they start.', wraplength=1000, style='Muted.TLabel').pack(anchor='w')
+        self.experiment_status = ttk.Label(parent, text=self.history_error or 'Use queue controls to choose workers and aging interval. Fairness stream always uses one worker.', wraplength=1000, style='Muted.TLabel')
+        self.experiment_status.pack(anchor='w', pady=10)
+        columns = ('scenario', 'policy', 'workers', 'aging', 'runs', 'urgent', 'normal', 'wait', 'turnaround', 'throughput', 'workload')
+        frame = ttk.Frame(parent)
+        frame.pack(fill='both', expand=True)
+        self.result_tree = ttk.Treeview(frame, columns=columns, show='headings', height=8)
+        for column, label, width in zip(columns, ['Scenario', 'Policy', 'Workers', 'Aging (s)', 'Runs', 'Urgent wait (s)', 'Normal wait (s)', 'Mean wait (s)', 'Turnaround (s)', 'Jobs/s', 'Workload'], [130, 140, 65, 75, 50, 125, 125, 125, 125, 110, 90]):
+            self.result_tree.heading(column, text=label)
+            self.result_tree.column(column, width=width, minwidth=45, stretch=False)
+        vertical = ttk.Scrollbar(frame, orient='vertical', command=self.result_tree.yview)
+        horizontal = ttk.Scrollbar(frame, orient='horizontal', command=self.result_tree.xview)
+        self.result_tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        self.result_tree.grid(row=0, column=0, sticky='nsew')
+        vertical.grid(row=0, column=1, sticky='ns')
+        horizontal.grid(row=1, column=0, sticky='ew')
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(0, weight=1)
+        self.result_tree.bind('<<TreeviewSelect>>', self._result_selection)
+        ttk.Label(parent, text='Values are mean ± population SD across runs. Separate worker counts and workloads stay separate.', style='Muted.TLabel').pack(anchor='w', pady=8)
+        self.run_details = ttk.Label(parent, text='Select a result row to see the latest run and per-job waiting times.', wraplength=1000)
+        self.run_details.pack(anchor='w', pady=(0, 8))
+        ttk.Button(parent, text='Export per-run CSV', command=self._export).pack(anchor='w')
         self._comparison()
+
+    def _configure(self):
+        if self.demo_active or self.demo_loading or self.experiment_queue:
+            return False
+        try:
+            self.scheduler.configure(int(self.workers.get()), int(self.capacity.get()), float(self.aging.get()))
+            self.status.set('Limits applied. Active jobs finish even if you reduce the worker limit.')
+            return True
+        except ValueError as error:
+            messagebox.showerror('Invalid limits', str(error))
+            return False
 
     def _browse(self, variable):
         path = filedialog.askdirectory(parent=self.root)
@@ -172,10 +236,11 @@ class App:
         self.status.set('Pending jobs reordered. The current job finishes before the next dispatch.')
 
     def _start(self):
-        self.running = True
+        if self.demo_active or self.demo_loading or self._configure():
+            self.running = True
 
     def _pause(self):
-        if self.demo_active:
+        if self.demo_active or self.demo_loading or self.experiment_queue:
             self.status.set('The experiment runs to completion to keep its results comparable.')
             return
         self.running = False
@@ -189,26 +254,71 @@ class App:
             return
         try:
             self.scheduler.retry(selection[0])
-        except ValueError as error:
+        except (ValueError, OSError) as error:
             messagebox.showinfo('Retry', str(error))
+
+    def _cancel(self):
+        selection = self.tree.selection()
+        if selection:
+            self._cancel_job(self.scheduler.get(selection[0]))
+
+    def _cancel_job(self, job):
+        accepted = False
+        if job.state == 'Queued':
+            self.scheduler.cancel(job.id)
+            accepted = True
+        elif job.state == 'Running' and self.runner.cancel(job.id):
+            self.scheduler.cancel(job.id)
+            accepted = True
+        if accepted and self.demo_active and job in self.demo_active['jobs']:
+            self.demo_active['aborted'] = True
+            self.experiment_queue.clear()
+
+    def _stop_experiment(self):
+        self.experiment_queue.clear()
+        if self.demo_loading:
+            self.experiment_status.configure(text='Stopping experiment after sample preparation finishes...')
+        if self.demo_active:
+            self.demo_active['aborted'] = True
+            for job in self.demo_active['jobs']:
+                self._cancel_job(job)
 
     def _selection(self, event=None):
         selection = self.tree.selection()
         job = next((j for j in self.scheduler.jobs if selection and j.id == selection[0]), None)
         if job:
-            self.details.configure(text=f'{job.name} · {job.error or "Output: " + str(job.output)}')
+            self.details.configure(text=f'{job.name} · {job.error or "Output: " + str(job.output)}\n{job.decision or self.scheduler.explain(job)}')
 
     def _demo(self, policy):
-        if self.runner.alive or self.scheduler.pending() or self.demo_loading or self.demo_active:
-            messagebox.showinfo('Queue busy', 'Finish the current queue before starting an experiment.')
+        if self.runner.alive or self.scheduler.pending() or self.scheduler.active() or self.demo_loading or self.demo_active:
+            messagebox.showinfo('Queue busy', 'Finish or cancel the current queue before starting an experiment.')
             return
+        if self.history is None:
+            messagebox.showerror('History unavailable', self.history_error)
+            return
+        if not self._configure():
+            return
+        try:
+            repeats = int(self.repeats.get())
+            if not 1 <= repeats <= 10:
+                raise ValueError('Choose 1 to 10 repeats')
+            if self.scheduler.queue_capacity < 6:
+                raise ValueError('Experiments require at least six waiting places')
+        except ValueError as error:
+            messagebox.showerror('Cannot run experiment', str(error))
+            return
+        policies = list(POLICIES) if policy is None else [policy]
+        self.experiment_queue = policies * repeats
+        self.experiment_config = dict(scenario=self.scenario.get(),
+                                     workers=1 if self.scenario.get() == 'Fairness stream' else self.scheduler.worker_limit,
+                                     aging=self.scheduler.aging_interval)
         self.demo_loading = True
         self._demo_controls(False)
-        self.experiment_status.configure(text='Preparing sample images in ' + str(self.data_root / 'demo'))
+        self.experiment_status.configure(text='Preparing reusable photos and hashing experiment inputs...')
         def prepare():
             try:
                 paths = prepare_demo(self.data_root / 'demo')
-                self.demo_events.put(('ready', policy, paths))
+                self.demo_events.put(('ready', paths, fingerprint(paths)))
             except Exception as error:
                 self.demo_events.put(('error', str(error)))
         threading.Thread(target=prepare, daemon=True).start()
@@ -217,16 +327,69 @@ class App:
         for button in self.demo_buttons:
             button.configure(state='normal' if enabled else 'disabled')
         self.policy_picker.configure(state='readonly' if enabled else 'disabled')
+        self.scenario_picker.configure(state='readonly' if enabled else 'disabled')
+        self.repeat_picker.configure(state='normal' if enabled else 'disabled')
+        self.apply_button.configure(state='normal' if enabled else 'disabled')
+        for index, widget in enumerate(self.config_widgets):
+            widget.configure(state=('readonly' if index == 0 else 'normal') if enabled else 'disabled')
 
-    def _begin_demo(self, policy, paths):
-        self.demo_loading = False
+    def _begin_demo(self, policy):
+        config = self.experiment_config
+        self.scheduler.configure(worker_limit=config['workers'], aging_interval=config['aging'])
         self.policy.set(policy)
         self.scheduler.set_policy(policy)
-        normal, urgent = paths
-        jobs = [self.scheduler.enqueue(f'Photo batch {i+1}', normal, self.data_root / 'output', 0) for i in range(5)]
-        self.demo_active = {'policy': policy, 'jobs': jobs, 'urgent_source': urgent, 'urgent': None}
+        normal, urgent = self.experiment_paths
+        output = self.data_root / 'output'
+        scenario = config['scenario']
+        if scenario == 'Fairness stream':
+            jobs = [self.scheduler.enqueue('Initial batch', normal, output, 0),
+                    self.scheduler.enqueue('Older normal batch', normal, output, 0)]
+        else:
+            count = 6 if scenario == 'Concurrency' else 5
+            jobs = [self.scheduler.enqueue(f'Photo batch {i+1}', normal, output, 0) for i in range(count)]
+        self.demo_active = dict(policy=policy, jobs=jobs, urgent=None, stream_count=0, aborted=False)
         self.running = True
-        self.experiment_status.configure(text=f'{policy} experiment running. Watch Queue & live timeline for progress.')
+        self.experiment_status.configure(text=f'{scenario} · {policy} · {config["workers"]} worker(s) · {len(self.experiment_queue)} run(s) remain')
+
+    def _advance_arrivals(self):
+        demo = self.demo_active
+        if demo['aborted'] or demo['jobs'][0].started is None:
+            return
+        scenario = self.experiment_config['scenario']
+        normal, urgent = self.experiment_paths
+        if scenario == 'Urgent arrival' and demo['urgent'] is None:
+            job = self.scheduler.enqueue('URGENT thumbnail', urgent, self.data_root / 'output', 10)
+            demo['urgent'] = job
+            demo['jobs'].append(job)
+        elif scenario == 'Fairness stream' and demo['stream_count'] < 10:
+            # A finite, completion-driven stream keeps one urgent job waiting.
+            queued_urgent = any(j.state == 'Queued' and j.name.startswith('Urgent batch') for j in demo['jobs'])
+            if not queued_urgent:
+                demo['stream_count'] += 1
+                job = self.scheduler.enqueue(f'Urgent batch {demo["stream_count"]}', normal, self.data_root / 'output', 3)
+                demo['jobs'].append(job)
+
+    def _finish_demo(self):
+        demo, config = self.demo_active, self.experiment_config
+        if not demo['aborted'] and all(j.state == 'Completed' for j in demo['jobs']):
+            try:
+                self.history.add(demo['jobs'], demo['policy'], config['workers'], config['aging'], config['scenario'], self.experiment_digest)
+                self.comparisons[demo['policy']] = list(demo['jobs'])
+                self.experiment_status.configure(text=f'{config["scenario"]} · {demo["policy"]} completed and saved. {len(self.experiment_queue)} run(s) remain.')
+            except (OSError, ValueError) as error:
+                self.experiment_queue.clear()
+                self.experiment_status.configure(text='Cannot save results: ' + str(error))
+        else:
+            self.experiment_queue.clear()
+            self.experiment_status.configure(text='Experiment stopped or failed. Incomplete runs are excluded from results.')
+        self.demo_active = None
+        self._comparison()
+        if self.experiment_queue:
+            self._begin_demo(self.experiment_queue.pop(0))
+        else:
+            self.scheduler.configure(worker_limit=int(self.workers.get()))
+            self._demo_controls(True)
+            self.running = False
 
     def _tick(self):
         if self.closed:
@@ -234,40 +397,37 @@ class App:
         try:
             while True:
                 event = self.demo_events.get_nowait()
+                if not self.demo_loading:
+                    continue
+                self.demo_loading = False
+                if not self.experiment_queue:
+                    self._demo_controls(True)
+                    self.experiment_status.configure(text='Experiment preparation cancelled.')
+                    continue
                 if event[0] == 'ready':
-                    self._begin_demo(event[1], event[2])
+                    self.experiment_paths, self.experiment_digest = event[1:]
+                    self._begin_demo(self.experiment_queue.pop(0))
                 else:
-                    self.demo_loading = False
+                    self.experiment_queue.clear()
                     self._demo_controls(True)
                     self.experiment_status.configure(text='Sample preparation failed: ' + event[1])
         except queue.Empty:
             pass
         for event in self.runner.drain():
-            job = next(j for j in self.scheduler.jobs if j.id == event['job'])
+            job = self.scheduler.get(event['job'])
             if event['type'] == 'progress':
                 job.done, job.total = event['done'], event['total']
             elif event['type'] == 'exit':
-                self.scheduler.finish(job.id, event['ok'], event['error'])
+                self.scheduler.finish(job.id, event['ok'], event['error'], cancelled=event.get('cancelled', False))
                 self.status.set(f'{job.name} · {job.state}' + (f' · {job.error}' if job.error else ''))
-        # Add the urgent job after launch confirms that the first child exists.
-        if self.demo_active and self.demo_active['urgent'] is None and self.demo_active['jobs'][0].started is not None:
+        if self.demo_active:
+            self._advance_arrivals()
             demo = self.demo_active
-            urgent = self.scheduler.enqueue('URGENT thumbnail', demo['urgent_source'], self.data_root / 'output', 10)
-            demo['urgent'] = urgent
-            demo['jobs'].append(urgent)
-        if self.demo_active and all(j.finished is not None for j in self.demo_active['jobs']):
-            demo = self.demo_active
-            if all(j.state == 'Completed' for j in demo['jobs']):
-                self.comparisons[demo['policy']] = list(demo['jobs'])
-                self.experiment_status.configure(text=f'{demo["policy"]} complete. Run the other policy to compare.')
-            else:
-                self.experiment_status.configure(text='Experiment had a failed job. Inspect its error and rerun the experiment.')
-            self.demo_active = None
-            self._demo_controls(True)
-            self._comparison()
-        if self.running and not self.runner.alive:
-            job = self.scheduler.dispatch()
-            if job:
+            arrivals_done = self.experiment_config['scenario'] != 'Fairness stream' or demo['stream_count'] == 10 or demo['aborted']
+            if arrivals_done and all(j.finished is not None for j in demo['jobs']):
+                self._finish_demo()
+        if self.running and not self.demo_loading:
+            while (job := self.scheduler.dispatch()) is not None:
                 try:
                     self.runner.start(job)
                 except OSError as error:
@@ -277,17 +437,20 @@ class App:
 
     def _refresh(self):
         for job in self.scheduler.jobs:
-            values = (job.name, job.priority, job.state, job.pid or '—', f'{job.done}/{job.total}' if job.total else '—', self._seconds(job.waiting), self._seconds(job.turnaround))
+            values = (job.name, job.priority, self.scheduler.effective_priority(job), job.slot or '—', job.state, job.pid or '—', f'{job.done}/{job.total}' if job.total else '—', self._seconds(job.waiting), self._seconds(job.turnaround))
             if self.tree.exists(job.id):
                 self.tree.item(job.id, values=values)
             else:
                 self.tree.insert('', 'end', iid=job.id, values=values)
         pending = self.scheduler.pending()
         if pending:
-            reason = 'earliest submission' if self.scheduler.policy == 'FCFS' else f'highest priority ({pending[0].priority}); ties use arrival order'
+            reason = self.scheduler.explain(pending[0])
             self.next_label.configure(text=f'Next → {pending[0].name} · {reason}')
         else:
             self.next_label.configure(text='No pending jobs')
+        active = self.scheduler.active()
+        slots = '   |   '.join(f'W{j.slot}: {j.name[:20]} · PID {j.pid or "starting"} · {j.done}/{j.total or "?"}' for j in active)
+        self.worker_label.configure(text=f'Workers {len(active)}/{self.scheduler.worker_limit} · Waiting {len(pending)}/{self.scheduler.queue_capacity}\n' + (slots or 'All workers idle'))
         self._timeline()
 
     @staticmethod
@@ -315,36 +478,46 @@ class App:
             canvas.create_text(left, 52, text='Queue jobs to see their waiting and execution time.', fill=MUTED, anchor='w')
         for index, job in enumerate(jobs):
             y = top + index * step
-            color = RED if job.state == 'Failed' else GOLD if job.priority > 0 else GREEN if job.state == 'Completed' else BLUE
-            canvas.create_text(8, y + 8, text=job.name[:25], anchor='w', fill=TEXT, font=('Helvetica', 10))
-            waiting_end = job.started if job.started is not None else now
+            color = RED if job.state in ('Failed', 'Cancelled') else GOLD if job.priority > 0 else GREEN if job.state == 'Completed' else BLUE
+            canvas.create_text(8, y + 8, text=f'{job.name[:20]} · W{job.slot or "—"}', anchor='w', fill=TEXT, font=('Helvetica', 10))
+            waiting_end = job.started if job.started is not None else job.finished if job.finished is not None else now
             canvas.create_line(x(job.submitted), y + 8, x(waiting_end), y + 8, fill=MUTED, dash=(3, 3), width=2)
             if job.started is not None:
                 canvas.create_rectangle(x(job.started), y, max(x(job.started) + 2, x(job.finished or now)), y + 16, fill=color, outline='')
         canvas.configure(scrollregion=(0, 0, width, top + max(1, len(jobs)) * step + 10))
 
     def _comparison(self):
-        for child in self.compare_frame.winfo_children():
-            child.destroy()
-        for column, policy in enumerate(('FCFS', 'Priority')):
-            self.compare_frame.columnconfigure(column, weight=1, uniform='comparison')
-            frame = ttk.Frame(self.compare_frame, padding=(0, 0, 12, 0))
-            frame.grid(row=0, column=column, sticky='nsew')
-            ttk.Label(frame, text=policy, font=('Helvetica', 17, 'bold')).pack(anchor='w')
-            jobs = self.comparisons.get(policy)
-            if not jobs:
-                ttk.Label(frame, text='Run this experiment to collect results.', wraplength=350, style='Muted.TLabel').pack(anchor='w', pady=12)
-                continue
-            urgent = next(j for j in jobs if j.priority == 10)
-            stats = f'Urgent wait     {urgent.waiting:.2f} s\nAverage wait  {sum(j.waiting for j in jobs)/len(jobs):.2f} s\nAvg turnaround {sum(j.turnaround for j in jobs)/len(jobs):.2f} s'
-            ttk.Label(frame, text=stats, font=('Helvetica', 12), justify='left').pack(anchor='w', pady=10)
-            ordered = sorted(jobs, key=lambda j: j.started)
-            ttk.Label(frame, text='Execution order\n' + '\n'.join(f'{i+1}. {j.name}' for i, j in enumerate(ordered)), justify='left').pack(anchor='w', pady=(0, 12))
-            canvas = tk.Canvas(frame, bg=PANEL, highlightthickness=0, height=220)
-            canvas.pack(fill='x')
-            origin = min(j.submitted for j in jobs)
-            canvas.bind('<Configure>', lambda event, c=canvas, js=jobs, o=origin: self._draw_timeline(c, js, o))
-        self.compare_frame.rowconfigure(0, weight=1)
+        self.result_tree.delete(*self.result_tree.get_children())
+        self.result_groups = self.history.groups() if self.history else []
+        for index, group in enumerate(self.result_groups):
+            def metric(name):
+                value = group[name]
+                return '—' if value is None else f'{value:.2f} ± {group[name + "_sd"]:.2f}'
+            values = (group['scenario'], group['policy'], group['workers'], group['aging_interval'] or '—', group['runs'], metric('urgent_wait'), metric('ordinary_wait'), metric('waiting'), metric('turnaround'), metric('throughput'), group['fingerprint'][:8])
+            self.result_tree.insert('', 'end', iid=str(index), values=values)
+
+    def _result_selection(self, event=None):
+        selection = self.result_tree.selection()
+        if not selection or not self.history:
+            return
+        group = self.result_groups[int(selection[0])]
+        records = [r for r in self.history.records if r['scenario'] == group['scenario'] and r['fingerprint'] == group['fingerprint'] and r['policy'] == group['policy'] and r['workers'] == group['workers'] and (r['policy'] != 'Priority + aging' or r['aging_interval'] == group['aging_interval'])]
+        latest = records[-1]
+        jobs = sorted(latest.get('jobs', []), key=lambda j: j['start'])
+        details = ' · '.join(f'{j["name"]} (W{j["slot"]}, wait {j["wait"]:.2f}s)' for j in jobs)
+        self.run_details.configure(text='Latest run ' + latest['timestamp'][:19] + '\n' + details)
+
+    def _export(self):
+        if not self.history or not self.history.records:
+            messagebox.showinfo('No results', 'Complete an experiment before exporting.')
+            return
+        path = filedialog.asksaveasfilename(parent=self.root, defaultextension='.csv', initialfile='workbench-results.csv', filetypes=[('CSV', '*.csv')])
+        if path:
+            try:
+                self.history.export(path)
+                self.status.set('Exported per-run measurements to ' + path)
+            except OSError as error:
+                messagebox.showerror('Cannot export', str(error))
 
     def close(self):
         self.closed = True
@@ -352,7 +525,7 @@ class App:
             self.root.after_cancel(self.after_id)
         self.runner.close()
         for job in self.scheduler.jobs:
-            if job.state in ('Running', 'Queued'):
+            if job.state in ('Running', 'Queued', 'Cancelling'):
                 job.state = 'Cancelled'
                 job.finished = time.monotonic()
         self.root.destroy()

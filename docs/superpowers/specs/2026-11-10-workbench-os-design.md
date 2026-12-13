@@ -1,5 +1,7 @@
 # WorkBench OS
 
+This document records the initial single-worker version. The approved current scope is in [Concurrent WorkBench](2026-12-13-concurrent-workbench-design.md).
+
 WorkBench OS is a standalone CSE323 desktop app for scheduling, running, and observing local image processing jobs. Each job converts a batch of photos into thumbnails in a separate output folder.
 
 ## First version

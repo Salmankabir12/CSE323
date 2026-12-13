@@ -1,6 +1,6 @@
 # Concurrent WorkBench Implementation Plan
 
-The user approved the expanded scope on December 13. Execute with the Superpowers implementation workflow and regression checks. The directory is standalone and has no Git checkout.
+The user approved the expanded scope on December 13. Execute with the Superpowers implementation workflow and regression checks. The user requested /Users/kansmode/Dev/CSE323 as the working directory. It now has a main branch and private GitHub remote at Salmankabir12/CSE323.
 
 ## Design decisions
 
@@ -14,8 +14,12 @@ The user approved the expanded scope on December 13. Execute with the Superpower
 
 ## Tasks
 
-- [ ] Add regression cases for capacity, worker limits, dynamic aging, stable ties and cancellation. Observe failures, implement core state and verify.
-- [ ] Extend runner independently with real concurrent-child tests, targeted cancel and multi-child shutdown. Preserve start/drain/alive/close callers.
-- [ ] Add experiment bookkeeping, matching workload fingerprints, aggregates and persistent JSON/CSV export with round-trip tests.
-- [ ] Integrate controls, worker visualization, safe dispatch/cancel, bounded queue messages, three experiment scenarios and repeated comparisons into Tk.
-- [ ] Run full core tests and desktop integration across policies and worker limits, queue saturation, cancellation/retry, failures, shutdown and report export. Review requirements and update README and spec with exact behavior and limits.
+- [x] Add regression cases for capacity, worker limits, dynamic aging, stable ties and cancellation. Observe failures, implement core state and verify.
+- [x] Extend runner independently with real concurrent-child tests, targeted cancel and multi-child shutdown. Preserve start/drain/alive/close callers.
+- [x] Add experiment bookkeeping, matching workload fingerprints, aggregates and persistent JSON/CSV export with round-trip tests.
+- [x] Integrate controls, worker visualization, safe dispatch/cancel, bounded queue messages, three experiment scenarios and repeated comparisons into Tk.
+- [x] Run full core tests and desktop integration across policies and worker limits, queue saturation, cancellation/retry, failures, shutdown and report export. Review requirements and update README and spec with exact behavior and limits.
+
+## Verification
+
+27 unit/controller checks passed, including regressions for cross-instance history saves and rejected cancellation. The desktop workflow verified all three policies, repeated aggregation, real concurrency at one/two/four workers, ageing under an urgent stream, cancellation/retry, history reload/CSV export, and shutdown with four child processes active. Code review found and verified fixes for stale history overwrite and cancelling completed jobs. macOS is the verified desktop platform; Windows locking remains untested on Windows.

@@ -1,10 +1,12 @@
 # WorkBench OS
 
-A CSE323 desktop job manager that turns photo batches into thumbnails using real child processes. It compares first come, first served (FCFS) and nonpreemptive priority scheduling through a live queue, measured timings, and a Gantt timeline.
+**Concurrent batch processing with fair scheduling** — a CSE323 desktop project.
 
-## Run
+WorkBench converts real photo batches into thumbnails using child processes. It makes queue policy, bounded admission, process communication, concurrency and lifecycle handling visible through live worker status and waiting/execution timelines.
 
-Python 3.11 or later with Tk is required. Use a Python installer from python.org on macOS or Windows. On Linux install your distribution's Python Tk package.
+## Start
+
+Python 3.11+ with Tk and Pillow is required. On macOS or Windows, the python.org installer includes Tk. On Linux, install the distribution's Python Tk package.
 
 ```sh
 python3 -m venv .venv
@@ -12,48 +14,65 @@ python3 -m venv .venv
 .venv/bin/python main.py
 ```
 
-On Windows use `.venv\Scripts\python` instead of `.venv/bin/python`. Once the environment is installed, macOS users can double-click `run.command`.
+On Windows use `.venv\Scripts\python` in place of `.venv/bin/python`. On this Mac the local `.venv` uses Python 3.13 with Tk. Double-click `run.command` after setup. Source lives in `/Users/kansmode/Dev/CSE323`.
 
-This checkout already has a local environment created with Python 3.13. The Homebrew Python on this machine lacks Tk, so use `.venv/bin/python` to start it.
+## Queue and controls
 
-## Try the experiment
+1. Choose a source folder, an output folder outside the source, a name, and base priority from -100 to 100. Higher numbers run first under priority policies.
+2. Set **Workers** to 1, 2, or 4, enter **Waiting capacity**, and choose an **Aging interval** in seconds. Click **Apply limits**.
+3. Add batches and click **Start queue**. A full waiting queue rejects further submissions with feedback. Submit again after a place opens. Waiting capacity counts queued jobs only, so running jobs release waiting capacity.
+4. **Pause dispatch** lets active jobs finish while pending jobs wait. Reducing the worker limit also lets active jobs finish before launching more.
+5. Select a queued/running job and click **Cancel selected**. Running cancellation first enters Cancelling and keeps its worker slot reserved until the child exits. Other children continue. **Retry selected** creates a new attempt for a failed or cancelled job and preserves the original row.
 
-1. Open Scheduling experiment and click Run FCFS experiment. First use generates 32 real patterned JPEGs and a separate one-image urgent batch under `data/demo/`.
-2. Open Queue & live timeline to watch real worker PIDs, image counts, waiting lines and execution bars. The urgent job is submitted on the next UI poll after the first worker launches. Its actual arrival is recorded.
-3. After completion, run the Priority experiment. The same source images are processed. Under FCFS the urgent job starts sixth. Under Priority it starts second. The first worker always finishes before another starts.
-4. Compare execution orders, urgent wait, average wait and average turnaround in Scheduling experiment. All times are measured, and performance varies with machine load, caching, and worker startup overhead. Timeline axes are scaled to each run and labeled in seconds.
+Supported source files directly inside the selected folder are JPEG, PNG, WEBP, BMP and TIFF. Each attempt owns a unique output directory. PNG thumbnails fit within 320 × 320 pixels with orientation corrected. Originals stay intact. A failed or cancelled attempt may retain successfully converted thumbnails in its own output directory.
 
-Demo source data is reused. Each job attempt has its own output folder under `data/output/`. Results remain on disk. Queue history and comparison results last for the current session.
+## Policies
 
-## Process your own photos
+- **FCFS** chooses the earliest queued submission.
+- **Priority** chooses the highest base priority, breaking ties by submission order.
+- **Priority + aging** adds one priority point for every aging interval spent waiting. Effective priority is unbounded while base priorities are bounded. The score freezes at dispatch. With finite job durations and bounded incoming priorities, aging gives older work a chance to outrank newer urgent jobs.
 
-Choose a source folder, an output root outside that source, a name, and an integer priority. Higher values run first under Priority. Click Add batch, then Start queue. Only supported images directly inside that folder are included (JPEG, PNG, WEBP, BMP, TIFF). Outputs are PNG thumbnails bounded by 320 × 320 pixels with orientation corrected. Originals remain intact.
+Policies act at dispatch boundaries and do not preempt a running job. Changing policy reorders waiting work. WorkBench schedules whole jobs at application level. The operating system schedules each child on the CPU. Worker count bounds simultaneous child jobs, rather than enforcing CPU or RAM quotas.
 
-Pause dispatch lets the current job finish while pending jobs wait. Changing policy reorders pending jobs immediately. Select a job to see its output path or error. A failed job can be retried as a new attempt. Fix a corrupt source file before retrying. A failed batch may have some completed thumbnails in its own output folder. The app retains its error and original history row.
+## Visualization
 
-Closing the app terminates and reaps its active child. The next session begins with an empty queue. The application schedules whole jobs at the application level. The operating system schedules CPU time for each child process.
+- The queue shows base/effective priority, worker number, PID, progress, state and measured timings.
+- The next-job line explains the dispatch rule. Select a job for its captured dispatch decision and output/error details.
+- Worker status shows active slots and waiting-capacity usage.
+- The scrollable timeline uses dotted lines for waiting and bars for execution. Rows have job and worker labels. States are also shown as text in the table.
 
-## Visuals
+## Experiments and results
 
-- Pending queue names the next job and explains the scheduling decision.
-- Timeline uses dotted waiting lines, execution bars, elapsed seconds, and job names. Gold bars identify positive-priority jobs, green bars identify completed ordinary jobs, and red bars identify failures. State is also shown as text in the job table.
-- Comparison places measured FCFS and Priority results and execution order side by side.
+Set the worker limit and aging interval on the queue tab. Open **Experiments & results**, choose a scenario and repeats (1–10), then run the selected policy or compare all three. When comparing all policies, their runs alternate across repeats. Scheduling settings and manual submissions are locked for the experiment.
 
-## Checks
+- **Urgent arrival** queues five normal 32-image batches. A one-image urgent batch is admitted on the next UI poll after the first worker starts. With one worker it starts sixth under FCFS and next under Priority.
+- **Concurrency** queues six identical 32-image batches. Run with one, two and four workers to compare throughput and turnaround. Higher concurrency may or may not improve performance on a given machine.
+- **Fairness stream** uses one worker, an initial batch and an older normal batch. Ten urgent batches are replenished one at a time as the previous urgent batch starts. Set aging to **0.25 seconds** for a visible short experiment, then compare Priority and Priority + aging. This finite, completion-driven stream demonstrates prolonged waiting and the effect of aging. It does not establish infinite starvation, and arrival wall-clock times vary between policies.
+
+Sample JPEGs are generated locally once in `data/demo/`, and results go into distinct attempt directories under `data/output/`. No synthetic wait is used as processing work. Startup, image conversion and filesystem time are included in measured elapsed time.
+
+Results persist in `data/experiments.json`. Only fully successful experiment runs are recorded. Groups match on scenario, source-content fingerprint, policy, worker count and aging interval where relevant. They show run count, mean and population standard deviation for urgent-job wait, ordinary-job wait, all-job wait, turnaround and jobs per second. In the fairness stream, the initial batch is included among ordinary jobs. Select a group for the latest run's per-job waiting times and dispatch order. **Export per-run CSV** exports summary measurements, including configuration and workload fingerprint.
+
+Results depend on machine load, caching and workload size. Compare equivalent workloads and discuss the effect on ordinary jobs as well as urgent jobs. The experiment generator and thumbnail transform are fixed for the included scenarios. Queue/job history lasts for the current app session. Experiment summaries and completed image outputs survive restarts.
+
+**Stop experiment** cancels its queued/running jobs and excludes the incomplete run. If sample generation is already in progress, it finishes that local preparation before allowing another experiment. Closing WorkBench stops and reaps all active children. A malformed saved history is reported and preserved for inspection, and new experiments remain disabled until that file is repaired or moved aside.
+
+## Verification
 
 ```sh
 .venv/bin/python -m unittest discover -s tests -v
 .venv/bin/python tests/gui_smoke.py
 ```
 
-The second check opens a real Tk window, runs both experiments, verifies image outputs, triggers and retries a corrupt-image failure, and closes the app. It needs a desktop session. Add `--preview` to keep the verified window open for inspection.
+Core checks cover bounded capacity, stable policy decisions, aging, worker limits, cancellation accounting, real image conversion, subprocess races and shutdown, and result persistence/export. The GUI regression needs a desktop session. It runs all three scenarios, checks actual concurrency at every supported worker count, verifies retries and cancellation, exports/reloads history, and closes with four real children active. Add `--preview` to keep the final verified window open.
 
 ## Source map
 
-- `workbench/core.py` owns jobs, stable scheduling and monotonic timing.
-- `workbench/worker.py` converts images and emits JSON progress.
-- `workbench/runner.py` launches one child and reaps it from a reader thread.
-- `workbench/demo.py` prepares reusable local sample photos.
-- `workbench/ui.py` owns Tk, dispatch, visualizations and comparisons.
+- `workbench/core.py` owns scheduling and lifecycle state on the UI thread.
+- `workbench/runner.py` owns concurrent child processes, cancellation and reaping.
+- `workbench/worker.py` converts images and publishes JSON progress over a pipe.
+- `workbench/experiments.py` groups, persists and exports measured results.
+- `workbench/demo.py` creates reusable sample photos.
+- `workbench/ui.py` connects controls, dispatch, visualizations and experiment orchestration.
 
-The main thread owns scheduling state. The reader thread communicates through a thread-safe queue and never updates Tk widgets. The included version uses one worker. Parallel workers and priority aging are future extensions.
+Reader threads communicate through a thread-safe queue and never update Tk. Cancellation helpers keep termination waits off the UI thread. Shutdown joins those helpers and readers. Python process/filesystem APIs invoke the platform's OS services. Direct C/POSIX calls are outside the current implementation.
