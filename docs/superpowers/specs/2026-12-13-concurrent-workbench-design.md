@@ -1,6 +1,6 @@
 # Concurrent WorkBench — approved extension
 
-The user approved concurrent batch processing with fair scheduling on December 13, 2026. This supersedes the single-worker scope in the November 10 design. The source location is now `/Users/kansmode/Dev/CSE323`, with a private GitHub repository at `Salmankabir12/CSE323`.
+The user approved concurrent batch processing with fair scheduling on December 13, 2026. This supersedes the single-worker scope in the November 10 design. The source location is now `/Users/kansmode/Dev/CSE323`, with a public GitHub repository at `Salmankabir12/CSE323`.
 
 ## Deliverable
 

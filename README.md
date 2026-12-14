@@ -39,7 +39,7 @@ Policies act at dispatch boundaries and do not preempt a running job. Changing p
 - The queue shows base/effective priority, worker number, PID, progress, state and measured timings.
 - The next-job line explains the dispatch rule. Select a job for its captured dispatch decision and output/error details.
 - Worker status shows active slots and waiting-capacity usage.
-- The scrollable timeline uses dotted lines for waiting and bars for execution. Rows have job and worker labels. States are also shown as text in the table.
+- Drag the divider between the queue and timeline to resize their panels. The scrollable timeline uses dotted lines for waiting and bars for execution. Rows have job and worker labels. States are also shown as text in the table.
 
 ## Experiments and results
 

@@ -52,6 +52,8 @@ def main():
             with patch('workbench.ui.messagebox.showerror', side_effect=unexpected), patch('workbench.ui.messagebox.showinfo', side_effect=unexpected):
                 root.geometry('1000x800')
                 root.update()
+                assert app.canvas.winfo_height() >= 110, app.canvas.winfo_height()
+                assert app.tree.winfo_height() >= 90, app.tree.winfo_height()
                 def descendants(widget):
                     for child in widget.winfo_children():
                         yield child
