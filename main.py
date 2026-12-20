@@ -1,20 +1,23 @@
-"""Start WorkBench OS from any working directory."""
+"""Launch AppWatch for macOS."""
 import sys
 
 
 def main():
+    if sys.platform != 'darwin':
+        print('AppWatch desktop is designed and verified for macOS.', file=sys.stderr)
+        return 1
     try:
         import tkinter as tk
-        from workbench.ui import App
+        from appwatch.ui import AppWatch
     except ImportError as error:
-        print(f'Cannot start WorkBench OS: {error}\nUse a Python installation with Tk and install requirements.txt.', file=sys.stderr)
+        print(f'Cannot start AppWatch: {error}\nUse Python with Tk and install requirements.txt.', file=sys.stderr)
         return 1
     try:
         root = tk.Tk()
     except tk.TclError as error:
-        print(f'Cannot open the desktop window: {error}\nRun from a desktop session with a working Tk installation.', file=sys.stderr)
+        print(f'Cannot open the Mac desktop window: {error}', file=sys.stderr)
         return 1
-    App(root)
+    AppWatch(root)
     root.mainloop()
     return 0
 

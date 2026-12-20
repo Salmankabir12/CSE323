@@ -1,12 +1,21 @@
-# WorkBench OS
+# AppWatch for macOS
 
-**Concurrent batch processing with fair scheduling** — a CSE323 desktop project.
+**Application Monitor and Recovery Manager** — CSE323 Operating Systems project.
 
-WorkBench converts real photo batches into thumbnails using child processes. It makes queue policy, bounded admission, process communication, concurrency and lifecycle handling visible through live worker status and waiting/execution timelines.
+AppWatch launches an application, shows its real PID, CPU usage and resident memory, and lets you suspend, resume and stop it. When automatic recovery is enabled, a crash starts a fresh process after a visible delay. A restart budget prevents a repeatedly failing program from restarting forever.
 
-## Start
+## Run on your Mac
 
-Python 3.11+ with Tk and Pillow is required. On macOS or Windows, the python.org installer includes Tk. On Linux, install the distribution's Python Tk package.
+The project requires Python 3.11 or later with Tk, plus psutil. The Python installer from python.org includes Tk on macOS. This checkout's `.venv` is set up with Python 3.13.
+
+Open **run.command**, or run:
+
+```sh
+cd /Users/kansmode/Dev/CSE323
+.venv/bin/python main.py
+```
+
+For a fresh checkout, open **setup.command** with a Tk-enabled `python3` on your PATH, or use:
 
 ```sh
 python3 -m venv .venv
@@ -14,48 +23,62 @@ python3 -m venv .venv
 .venv/bin/python main.py
 ```
 
-On Windows use `.venv\Scripts\python` in place of `.venv/bin/python`. On this Mac the local `.venv` uses Python 3.13 with Tk. Double-click `run.command` after setup. Source lives in `/Users/kansmode/Dev/CSE323`.
+## What you can show
 
-## Queue and controls
+### 1. Launch and monitor
 
-1. Choose a source folder, an output folder outside the source, a name, and base priority from -100 to 100. Higher numbers run first under priority policies.
-2. Set **Workers** to 1, 2, or 4, enter **Waiting capacity**, and choose an **Aging interval** in seconds. Click **Apply limits**.
-3. Add batches and click **Start queue**. A full waiting queue rejects further submissions with feedback. Submit again after a place opens. Waiting capacity counts queued jobs only, so running jobs release waiting capacity.
-4. **Pause dispatch** lets active jobs finish while pending jobs wait. Reducing the worker limit also lets active jobs finish before launching more.
-5. Select a queued/running job and click **Cancel selected**. Running cancellation first enters Cancelling and keeps its worker slot reserved until the child exits. Other children continue. **Retry selected** creates a new attempt for a failed or cancelled job and preserves the original row.
+Click **Launch demo**. A separate window opens with a visible counter and its PID. AppWatch shows that same PID, actual CPU usage, RSS memory and a heartbeat. Each graph displays up to 60 seconds of process samples. CPU at 100% means roughly one logical core.
 
-Supported source files directly inside the selected folder are JPEG, PNG, WEBP, BMP and TIFF. Each attempt owns a unique output directory. PNG thumbnails fit within 320 × 320 pixels with orientation corrected. Originals stay intact. A failed or cancelled attempt may retain successfully converted thumbnails in its own output directory.
+### 2. Generate actual CPU work
 
-## Policies
+Click **Start CPU load** in AppWatch or the demo window. An arithmetic worker thread runs inside the demo process and the CPU graph rises. Click **Stop CPU load** to stop that workload. Metrics are measured with psutil.
 
-- **FCFS** chooses the earliest queued submission.
-- **Priority** chooses the highest base priority, breaking ties by submission order.
-- **Priority + aging** adds one priority point for every aging interval spent waiting. Effective priority is unbounded while base priorities are bounded. The score freezes at dispatch. With finite job durations and bounded incoming priorities, aging gives older work a chance to outrank newer urgent jobs.
+### 3. Suspend and resume
 
-Policies act at dispatch boundaries and do not preempt a running job. Changing policy reorders waiting work. WorkBench schedules whole jobs at application level. The operating system schedules each child on the CPU. Worker count bounds simultaneous child jobs, rather than enforcing CPU or RAM quotas.
+Click **Suspend**. The entire demo process pauses, so the visible counter and its heartbeat freeze. The heartbeat age increases while it is suspended. Click **Resume** to continue. Recovery responds to process exit, rather than a suspended or slow heartbeat.
 
-## Visualization
+### 4. Crash and recover
 
-- The queue shows base/effective priority, worker number, PID, progress, state and measured timings.
-- The next-job line explains the dispatch rule. Select a job for its captured dispatch decision and output/error details.
-- Worker status shows active slots and waiting-capacity usage.
-- Drag the divider between the queue and timeline to resize their panels. The scrollable timeline uses dotted lines for waiting and bars for execution. Rows have job and worker labels. States are also shown as text in the table.
+Enable **Automatic recovery**. Set a restart limit and initial delay, then click **Apply policy**. Click **Crash demo**, or use the demo window's **Crash in 2 seconds** button. The demo exits with code 42. AppWatch records the exit, shows a recovery countdown, and starts a new instance with a new PID and counter. Restart delays double after each attempt up to 30 seconds. A manual launch begins a fresh recovery budget.
 
-## Experiments and results
+### 5. Show the restart limit
 
-Set the worker limit and aging interval on the queue tab. Open **Experiments & results**, choose a scenario and repeats (1–10), then run the selected policy or compare all three. When comparing all policies, their runs alternate across repeats. Scheduling settings and manual submissions are locked for the experiment.
+Stop the current application, enable **Crash-loop demo**, and launch again. Every fresh demo instance exits after two seconds. AppWatch retries according to the policy, then displays **Limit reached** and stops automatic launches. The initial launch is separate from the configured number of recovery attempts.
 
-- **Urgent arrival** queues five normal 32-image batches. A one-image urgent batch is admitted on the next UI poll after the first worker starts. With one worker it starts sixth under FCFS and next under Priority.
-- **Concurrency** queues six identical 32-image batches. Run with one, two and four workers to compare throughput and turnaround. Higher concurrency may or may not improve performance on a given machine.
-- **Fairness stream** uses one worker, an initial batch and an older normal batch. Ten urgent batches are replenished one at a time as the previous urgent batch starts. Set aging to **0.25 seconds** for a visible short experiment, then compare Priority and Priority + aging. This finite, completion-driven stream demonstrates prolonged waiting and the effect of aging. It does not establish infinite starvation, and arrival wall-clock times vary between policies.
+### 6. Show the evidence
 
-Sample JPEGs are generated locally once in `data/demo/`, and results go into distinct attempt directories under `data/output/`. No synthetic wait is used as processing work. Startup, image conversion and filesystem time are included in measured elapsed time.
+Open **Event history** to show launches, commands, exits, recovery decisions and the limit event. Select an event for full details. Export it as CSV. Lifecycle history is saved locally in `data/events.jsonl`. Resource charts are session-local. Local data and the Python environment are excluded from Git.
 
-Results persist in `data/experiments.json`. Only fully successful experiment runs are recorded. Groups match on scenario, source-content fingerprint, policy, worker count and aging interval where relevant. They show run count, mean and population standard deviation for urgent-job wait, ordinary-job wait, all-job wait, turnaround and jobs per second. In the fairness stream, the initial batch is included among ordinary jobs. Select a group for the latest run's per-job waiting times and dispatch order. **Export per-run CSV** exports summary measurements, including configuration and workload fingerprint.
+## Behavior that matters
 
-Results depend on machine load, caching and workload size. Compare equivalent workloads and discuss the effect on ordinary jobs as well as urgent jobs. The experiment generator and thumbnail transform are fixed for the included scenarios. Queue/job history lasts for the current app session. Experiment summaries and completed image outputs survive restarts.
+- A deliberate **Stop application** suppresses recovery, including a queued recovery countdown.
+- Closing the demo window normally produces exit code 0 and stays closed.
+- Disabling automatic recovery cancels a pending recovery.
+- Stop resumes a suspended child before sending termination. The supervisor escalates to kill after two seconds if the child does not exit.
+- Recovery starts a fresh process. Application memory and the demo counter start again.
+- **Launch Python script** supervises a selected `.py` file using the same Python interpreter and inherits AppWatch's working directory. Only run a script you intend to execute. Script resource use, exit status, suspend/resume and recovery are supported. Demo load/crash buttons apply to the bundled demo.
+- AppWatch owns and controls its directly launched process. Scripts that launch additional processes are outside the demonstrated supervision scope. Use single-process scripts for this project demo.
+- The recovery budget applies per manual launch. Updating a policy does not silently reset used attempts. Launch manually again after a limit is reached.
 
-**Stop experiment** cancels its queued/running jobs and excludes the incomplete run. If sample generation is already in progress, it finishes that local preparation before allowing another experiment. Closing WorkBench stops and reaps all active children. A malformed saved history is reported and preserved for inspection, and new experiments remain disabled until that file is repaired or moved aside.
+## A 4–5 minute recording
+
+1. **0:00–0:30** Introduce the problem of programs crashing and explain AppWatch's purpose.
+2. **0:30–1:15** Launch the demo and identify its PID, counter, CPU and memory.
+3. **1:15–2:00** Generate CPU load, then suspend and resume. Show the counter freezing and continuing.
+4. **2:00–3:00** Enable recovery, trigger a crash, and show the new PID and reset counter.
+5. **3:00–4:00** Run crash-loop mode with a small restart budget and show Limit reached.
+6. **4:00–4:45** Show the event history and explain process creation, signals, pipes, threads and safe cleanup.
+
+## Operating Systems mechanisms
+
+- **Process creation and lifecycle** use `subprocess.Popen`, PID tracking, exit status and process reaping.
+- **Signals** implement suspend, resume, terminate and kill through psutil and subprocess APIs on macOS.
+- **IPC pipes** carry JSON commands to the demo and heartbeats/events back to the supervisor.
+- **Threads and synchronization** separate lifecycle ownership, pipe reading and Tk updates. Bounded queues deliver messages, and a lock protects published snapshots/history.
+- **Resource observation** samples actual per-process CPU and resident memory.
+- **Recovery policy** provides exponential backoff and a bounded restart budget.
+
+These Python APIs use macOS operating-system services. The project does not replace the macOS kernel scheduler.
 
 ## Verification
 
@@ -64,15 +87,17 @@ Results depend on machine load, caching and workload size. Compare equivalent wo
 .venv/bin/python tests/gui_smoke.py
 ```
 
-Core checks cover bounded capacity, stable policy decisions, aging, worker limits, cancellation accounting, real image conversion, subprocess races and shutdown, and result persistence/export. The GUI regression needs a desktop session. It runs all three scenarios, checks actual concurrency at every supported worker count, verifies retries and cancellation, exports/reloads history, and closes with four real children active. Add `--preview` to keep the final verified window open.
+The first command tests policy decisions and real headless subprocess behavior. The second needs a Mac desktop session and opens the real demo. It verifies launch, actual CPU load, suspend/resume, recovery with a new PID, restart limits, crash-loop mode, chart layout, history/CSV and cleanup of a suspended process.
 
 ## Source map
 
-- `workbench/core.py` owns scheduling and lifecycle state on the UI thread.
-- `workbench/runner.py` owns concurrent child processes, cancellation and reaping.
-- `workbench/worker.py` converts images and publishes JSON progress over a pipe.
-- `workbench/experiments.py` groups, persists and exports measured results.
-- `workbench/demo.py` creates reusable sample photos.
-- `workbench/ui.py` connects controls, dispatch, visualizations and experiment orchestration.
+- `main.py` starts the Mac desktop app.
+- `appwatch/ui.py` implements the dashboard, charts, controls and history.
+- `appwatch/supervisor.py` owns process lifecycle on a background controller thread.
+- `appwatch/demo.py` implements the visible demo and its headless test mode.
+- `appwatch/policy.py` validates recovery settings and accounts for attempts.
+- `appwatch/history.py` saves semantic events and exports CSV.
 
-Reader threads communicate through a thread-safe queue and never update Tk. Cancellation helpers keep termination waits off the UI thread. Shutdown joins those helpers and readers. Python process/filesystem APIs invoke the platform's OS services. Direct C/POSIX calls are outside the current implementation.
+## Project status
+
+This repository contains AppWatch. Its report will document the current AppWatch implementation and observed verification results. Source and project changes are published at [Salmankabir12/CSE323](https://github.com/Salmankabir12/CSE323).
